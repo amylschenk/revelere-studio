@@ -18,24 +18,35 @@ export function allowedHost(req) {
 
 export function blobToken() { return process.env.STUDIO_V2_PRIVATE_BLOB_TOKEN; }
 
+// useCache:false reads straight from storage. Without it a read made right after
+// a write can return the previous version from the CDN cache, which would let a
+// device pull an out-of-date copy or a merge run against stale data.
 async function readJson(pathname, token) {
-  const blob = await get(pathname, { access: 'private', token });
-  if (!blob || blob.statusCode !== 200) return null;
-  return await new Response(blob.stream).json();
+  const blob = await get(pathname, { access: 'private', token, useCache: false });
+  if (!blob || blob.statusCode !== 200) return { data: null, etag: null };
+  return { data: await new Response(blob.stream).json(), etag: (blob.blob && blob.blob.etag) || null };
 }
 
-async function writeJson(pathname, data, token) {
-  await put(pathname, Buffer.from(JSON.stringify(data), 'utf8'), {
+async function writeJson(pathname, data, token, ifMatch) {
+  const options = {
     access: 'private', token, contentType: 'application/json',
-    addRandomSuffix: false, allowOverwrite: true,
-  });
+    addRandomSuffix: false, allowOverwrite: true, cacheControlMaxAge: 60,
+  };
+  if (ifMatch) options.ifMatch = ifMatch;      // refuse the write if someone else wrote first
+  await put(pathname, Buffer.from(JSON.stringify(data), 'utf8'), options);
 }
 
-export async function loadManifest(token) {
-  let data = await readJson(MANIFEST_PATH, token);
-  if (!data && !IS_PROD) data = await readJson(PROD_MANIFEST, token);   // read-only seed
-  return data;
+export function isWriteConflict(error) {
+  return !!error && (error.name === 'BlobPreconditionFailedError' || /precondition/i.test(String(error.message || '')));
 }
-export async function saveManifest(data, token) { await writeJson(MANIFEST_PATH, data, token); }
-export async function loadLedger(token) { return (await readJson(LEDGER_PATH, token)) || { entries: [] }; }
+
+// Returns { data, etag }. etag is null when the data came from the production seed.
+export async function loadManifest(token) {
+  const own = await readJson(MANIFEST_PATH, token);
+  if (own.data || IS_PROD) return own;
+  const seed = await readJson(PROD_MANIFEST, token);                  // read-only seed for previews
+  return { data: seed.data, etag: null };
+}
+export async function saveManifest(data, token, ifMatch) { await writeJson(MANIFEST_PATH, data, token, ifMatch); }
+export async function loadLedger(token) { const r = await readJson(LEDGER_PATH, token); return r.data || { entries: [] }; }
 export async function saveLedger(data, token) { await writeJson(LEDGER_PATH, data, token); }

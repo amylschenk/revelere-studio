@@ -1,4 +1,4 @@
-import { allowedHost, blobToken, loadManifest, saveManifest, loadLedger, saveLedger, ENV_LABEL } from './_lib/studio-store.js';
+import { allowedHost, blobToken, loadManifest, saveManifest, loadLedger, saveLedger, isWriteConflict, ENV_LABEL } from './_lib/studio-store.js';
 import { addIntakeItem } from './_lib/intake-core.js';
 
 // Chat intake for Sourcing (M4). Reachable only on the Studio's own vercel.app
@@ -19,7 +19,7 @@ export default async function handler(req, res) {
   const action = String(input.action || 'rooms');
 
   try {
-    const manifest = await loadManifest(token);
+    let { data: manifest, etag } = await loadManifest(token);
     if (!manifest || !Array.isArray(manifest.properties)) {
       return res.status(409).json({ ok: false, code: 'no_cloud_data', env: ENV_LABEL });
     }
@@ -42,14 +42,19 @@ export default async function handler(req, res) {
     }
 
     if (action === 'add') {
-      const ledger = await loadLedger(token);
-      const result = addIntakeItem(manifest, ledger, input, Date.now());
-      if (!result.ok) return res.status(result.code === 'name_required' ? 400 : 409).json(Object.assign({ env: ENV_LABEL }, result));
-      await saveManifest(manifest, token);
+      let result = null; let ledger = null;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        if (attempt > 0) ({ data: manifest, etag } = await loadManifest(token));   // cloud copy changed: read again
+        ledger = await loadLedger(token);
+        result = addIntakeItem(manifest, ledger, input, Date.now());
+        if (!result.ok) return res.status(result.code === 'name_required' ? 400 : 409).json(Object.assign({ env: ENV_LABEL }, result));
+        try { await saveManifest(manifest, token, etag); break; }
+        catch (writeError) { if (isWriteConflict(writeError) && attempt < 2) continue; throw writeError; }
+      }
       await saveLedger(ledger, token);
       // Read back so "saved" is reported only when the item is really in the cloud copy.
-      const check = await loadManifest(token);
-      const prop = (check.properties || []).find(p => p._propId === result.propId);
+      const check = (await loadManifest(token)).data;
+      const prop = ((check && check.properties) || []).find(p => p._propId === result.propId);
       const present = !!(prop && ((prop.sourcing || {})[result.roomId] || []).some(i => i.id === result.item.id));
       return res.status(present ? 200 : 500).json({
         ok: present, verified: present, env: ENV_LABEL,

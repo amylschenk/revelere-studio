@@ -1,4 +1,4 @@
-import { allowedHost, blobToken, loadManifest, saveManifest, loadLedger, saveLedger } from './_lib/studio-store.js';
+import { allowedHost, blobToken, loadManifest, saveManifest, loadLedger, saveLedger, isWriteConflict } from './_lib/studio-store.js';
 import { mergeIntakeOnPush } from './_lib/intake-core.js';
 
 export const config = { api: { bodyParser: { sizeLimit: '50mb' } } };
@@ -11,7 +11,7 @@ export default async function handler(req, res) {
 
   if (req.method === 'GET') {
     try {
-      const data = await loadManifest(token);
+      const { data } = await loadManifest(token);
       if (!data) return res.status(200).json({ _syncedAt: 0, properties: [] });
       return res.status(200).json(data);
     } catch (error) {
@@ -27,26 +27,35 @@ export default async function handler(req, res) {
         return res.status(400).json({ error: 'Invalid Studio sync payload.' });
       }
       // Merge-safe Sync: put back chat-added items this device has never received.
+      // The write is refused if the cloud copy changed since it was read (for example a
+      // chat add landing at the same moment); in that case read again and redo the merge.
       // If the merge step itself fails, fall back to the original behaviour (plain save).
+      const original = JSON.stringify(manifest);
       let merged = [];
-      let ledger = null;
-      const before = JSON.stringify(manifest);
-      try {
-        const [stored, led] = await Promise.all([loadManifest(token), loadLedger(token)]);
-        ledger = led;
-        if (ledger.entries && ledger.entries.length) merged = mergeIntakeOnPush(manifest, stored, ledger, Date.now());
-        else delete manifest._seenIntakeIds;
-      } catch (mergeError) {
-        console.error('Studio intake merge skipped:', mergeError);
-        merged = []; ledger = null;
-        const original = JSON.parse(before);
-        for (const k of Object.keys(manifest)) delete manifest[k];
-        Object.assign(manifest, original);
-        delete manifest._seenIntakeIds;
-      }
-      await saveManifest(manifest, token);
-      if (ledger && ledger.entries && ledger.entries.length) {
-        try { await saveLedger(ledger, token); } catch (e) { console.error('Studio intake ledger save failed:', e); }
+      let saved = false;
+      for (let attempt = 0; attempt < 3 && !saved; attempt++) {
+        const work = JSON.parse(original);
+        let ledger = null; let etag = null; merged = [];
+        try {
+          const [stored, led] = await Promise.all([loadManifest(token), loadLedger(token)]);
+          ledger = led; etag = stored.etag;
+          if (ledger.entries && ledger.entries.length) merged = mergeIntakeOnPush(work, stored.data, ledger, Date.now());
+        } catch (mergeError) {
+          console.error('Studio intake merge skipped:', mergeError);
+          ledger = null; etag = null; merged = [];
+          Object.assign(work, JSON.parse(original));
+        }
+        delete work._seenIntakeIds;
+        try {
+          await saveManifest(work, token, etag);
+          saved = true;
+        } catch (writeError) {
+          if (isWriteConflict(writeError) && attempt < 2) continue;
+          throw writeError;
+        }
+        if (ledger && ledger.entries && ledger.entries.length) {
+          try { await saveLedger(ledger, token); } catch (e) { console.error('Studio intake ledger save failed:', e); }
+        }
       }
       return res.status(200).json({
         ok: true, updatedAt: Date.now(),
