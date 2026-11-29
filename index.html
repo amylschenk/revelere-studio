@@ -6486,6 +6486,18 @@ const SEED_DATA = {
         }
       } catch(e) { console.warn('Migration check failed:', e); }
 
+      // A new browser or device: take the properties from the cloud before creating
+      // anything, so it does not add an empty duplicate property and Sync it up.
+      if (!migrated && V2.ALLOW_CLOUD_SYNC) {
+        try {
+          await syncFromManifest();
+          if (_propIndex.length) {
+            const fromCloud = [..._propIndex].sort((a, b) => (b.roomCount || 0) - (a.roomCount || 0) || (b.updatedAt || 0) - (a.updatedAt || 0));
+            migrated = !!(await loadProjectById(fromCloud[0].id));
+          }
+        } catch(e) { console.warn('First-visit cloud load skipped:', e); }
+      }
+
       if (!migrated) {
         // V2 ISOLATION: seed a clearly-labelled TEST property.
         // The real San Diego seed data is deliberately NOT used here.
