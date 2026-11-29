@@ -1,4 +1,4 @@
-import { get, put } from '@vercel/blob';
+import { get, put, head } from '@vercel/blob';
 
 // Production keeps the original path. Preview deployments read production data
 // once as a starting point and write only under their own prefix, so testing a
@@ -22,9 +22,14 @@ export function blobToken() { return process.env.STUDIO_V2_PRIVATE_BLOB_TOKEN; }
 // a write can return the previous version from the CDN cache, which would let a
 // device pull an out-of-date copy or a merge run against stale data.
 async function readJson(pathname, token) {
+  // Version tag first, content second: if a write lands in between, the tag is older
+  // than the content, so a later conditional write is refused and retried (never lost).
+  let etag = null;
+  try { const meta = await head(pathname, { token }); etag = (meta && meta.etag) || null; }
+  catch (e) { etag = null; }                      // not found yet
   const blob = await get(pathname, { access: 'private', token, useCache: false });
   if (!blob || blob.statusCode !== 200) return { data: null, etag: null };
-  return { data: await new Response(blob.stream).json(), etag: (blob.blob && blob.blob.etag) || null };
+  return { data: await new Response(blob.stream).json(), etag };
 }
 
 async function writeJson(pathname, data, token, ifMatch) {
