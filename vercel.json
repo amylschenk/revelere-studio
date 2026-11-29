@@ -33,6 +33,9 @@
     },
     "api/studio-file.js": {
       "maxDuration": 60
+    },
+    "api/studio-intake.js": {
+      "maxDuration": 30
     }
   },
   "crons": [

@@ -14,7 +14,7 @@
    ═══════════════════════════════════════════════════════════════════════════ */
 const V2 = {
   BUILD: 'Studio 2.0 — Private Cloud',
-  VERSION: '2.2.1-cloud',
+  VERSION: '2.3.0-intake',
   LS_PREFIX: 'rev_studio_v2_',
   DB_NAME: 'revelere_studio_v2_test',
 
@@ -1650,7 +1650,21 @@ async function uploadToBlob(dataUrl, filename) {
 // Pull project state from cloud. Property-aware: the manifest belongs to a
 // specific property ID. Other devices discover and save it without blowing
 // away their own active property.
-async function syncFromManifest() {
+function v2IntakeSeenIds() {
+  try { return JSON.parse(localStorage.getItem(V2.LS_PREFIX + 'seen_intake_ids') || '[]'); } catch(e) { return []; }
+}
+// Remember which chat-added items this device has received, so the server can tell
+// "never arrived here" (put it back) from "arrived and was removed here" (leave it out).
+function v2NoteIntakeSeen(propData) {
+  try {
+    const ids = new Set(v2IntakeSeenIds());
+    Object.values((propData && propData.sourcing) || {}).forEach(items => (items || []).forEach(i => { if (i && i.v2Intake) ids.add(String(i.id)); }));
+    localStorage.setItem(V2.LS_PREFIX + 'seen_intake_ids', JSON.stringify([...ids].slice(-2000)));
+  } catch(e) {}
+}
+
+async function syncFromManifest(opts) {
+  const _forceProps = (opts && Array.isArray(opts.forceProps)) ? opts.forceProps : [];
   try {
     const r = await fetch('/api/studio-sync');
     if (!r.ok) return;
@@ -1698,7 +1712,7 @@ async function syncFromManifest() {
       if (!propData._propId) continue;
       const localEntry  = _propIndex.find(e => e.id === propData._propId);
       const localTime   = localEntry ? (localEntry.updatedAt || 0) : 0;
-      if ((propData._savedAt || 0) <= localTime) continue; // already up to date locally
+      if ((propData._savedAt || 0) <= localTime && !_forceProps.includes(propData._propId)) continue; // already up to date locally
 
       // Write this property's data into IDB
       const toSave = {
@@ -1723,6 +1737,7 @@ async function syncFromManifest() {
         _propIndex.push({ id: propData._propId, name: propData.propName || 'Unnamed Property', createdAt: propData._savedAt || Date.now(), updatedAt: propData._savedAt || Date.now(), roomCount: (propData.rooms || []).length, hasEmpty: false, hasAfter: false, hasSourcing: false, thumb: thumb || null });
       }
       anyNewOrUpdated = true;
+      v2NoteIntakeSeen(propData);
 
       // If this is the active property, refresh S live
       if (propData._propId === S._propId) {
@@ -1852,6 +1867,7 @@ async function syncToCloud(options = {}) {
       _propId:    S._propId,
       _propIndex: _propIndex,
       properties: allProperties,          // ← full data for every property
+      _seenIntakeIds: v2IntakeSeenIds(),  // chat-added items this device has received
       // Active property fields (top-level, for any older clients)
       propName:       S.propName,
       preset:         S.preset,
@@ -1877,8 +1893,17 @@ async function syncToCloud(options = {}) {
     });
 
     S._savedAt = now;
-    saveProject();
+    await saveProject();
     if (r.ok) {
+      // The server put back chat-added items this device had not received yet: pull them in now.
+      try {
+        const _sr = await r.clone().json();
+        if (_sr && Array.isArray(_sr.intakeMergedProps) && _sr.intakeMergedProps.length) {
+          await syncFromManifest({ forceProps: _sr.intakeMergedProps });
+          const _n = (_sr.intakeMerged || []).length;
+          showToast(`☁ ${_n} item${_n !== 1 ? 's' : ''} added from chat pulled into Sourcing`);
+        }
+      } catch(e) { console.warn('Intake pull after sync skipped:', e); }
       if (!silent) {
         try { localStorage.setItem(V2.LS_PREFIX + 'cloud_sync_enabled', '1'); } catch(e) {}
         showToast(`✓ Synced ${allProperties.length} propert${allProperties.length !== 1 ? 'ies' : 'y'} to private cloud storage`);
