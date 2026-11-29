@@ -101,7 +101,7 @@ export function addIntakeItem(manifest, ledger, input, now) {
   touch(manifest, prop, stamp);
 
   ledger.entries = ledger.entries || [];
-  ledger.entries.push({ itemId: item.id, propId: prop._propId, roomId: key, addedAt: now, item, state: 'active', seenByPush: false });
+  ledger.entries.push({ itemId: item.id, propId: prop._propId, roomId: key, addedAt: now, item, state: 'active', seenByPush: false, image: item.image || '' });
 
   return { ok: true, item, property: prop.propName, propId: prop._propId, room: room.name, roomId: key, savedAt: stamp };
 }
@@ -122,7 +122,16 @@ export function mergeIntakeOnPush(incoming, stored, ledger, now) {
     if (e.state !== 'active') continue;
     const prop = (incoming.properties || []).find(p => p && p._propId === e.propId);
     if (!prop) continue;                          // device does not carry this property
-    if (findItem(prop, e.itemId)) { e.seenByPush = true; continue; }
+    const here = findItem(prop, e.itemId);
+    if (here) {
+      e.seenByPush = true;
+      if (e.image && !here.item.image) {             // photo attached from chat that this device has not received
+        here.item.image = e.image;
+        touch(incoming, prop, Math.max(baseStamp, (prop._savedAt || 0) + 1));
+        merged.push({ itemId: e.itemId, propId: e.propId });
+      }
+      continue;
+    }
 
     const deviceHadIt = hasSeenList ? seen.has(String(e.itemId)) : e.seenByPush === true;
     if (deviceHadIt) { e.state = 'removed'; e.removedAt = now; continue; }
@@ -139,4 +148,26 @@ export function mergeIntakeOnPush(incoming, stored, ledger, now) {
   }
   delete incoming._seenIntakeIds;                 // device bookkeeping, not stored
   return merged;
+}
+
+// Attach (or replace) the photo on an existing Sourcing item. Mutates manifest and ledger.
+export function setItemImage(manifest, ledger, itemId, imageUrl, now) {
+  for (const prop of (manifest.properties || [])) {
+    if (!prop || !prop._propId) continue;
+    const hit = findItem(prop, itemId);
+    if (!hit) continue;
+    hit.item.image = imageUrl;
+    touch(manifest, prop, Math.max(now, (prop._savedAt || 0) + 1));
+    ledger.entries = ledger.entries || [];
+    let entry = ledger.entries.find(e => String(e.itemId) === String(itemId));
+    if (!entry) {                                   // an item Amy entered by hand: track it so the photo survives a stale Sync
+      entry = { itemId: hit.item.id, propId: prop._propId, roomId: hit.roomId, addedAt: now, item: hit.item, state: 'active', seenByPush: true };
+      ledger.entries.push(entry);
+    }
+    entry.image = imageUrl;
+    if (entry.item) entry.item.image = imageUrl;
+    const room = (prop.rooms || []).find(r => String(r.id) === String(hit.roomId));
+    return { ok: true, property: prop.propName, propId: prop._propId, room: room ? room.name : hit.roomId, roomId: hit.roomId, name: hit.item.name };
+  }
+  return { ok: false, code: 'item_not_found' };
 }

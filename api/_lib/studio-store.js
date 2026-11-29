@@ -1,4 +1,5 @@
 import { get, put, head } from '@vercel/blob';
+import { randomUUID } from 'node:crypto';
 
 // Production keeps the original path. Preview deployments read production data
 // once as a starting point and write only under their own prefix, so testing a
@@ -55,3 +56,27 @@ export async function loadManifest(token) {
 export async function saveManifest(data, token, ifMatch) { await writeJson(MANIFEST_PATH, data, token, ifMatch); }
 export async function loadLedger(token) { const r = await readJson(LEDGER_PATH, token); return r.data || { entries: [] }; }
 export async function saveLedger(data, token) { await writeJson(LEDGER_PATH, data, token); }
+
+// Product photos prepared from Amy's screenshots are committed to this one place; nothing else is fetched.
+const IMAGE_SOURCE_PREFIX = 'https://raw.githubusercontent.com/amylschenk/revelere-studio/sourcing-images/';
+const IMAGE_TYPES = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' };
+
+// Copies a prepared photo into the Studio's private image storage and returns the
+// address Studio uses to show it (same form as photos uploaded inside Studio).
+export async function copyImageToStudio(src, token, host) {
+  if (typeof src !== 'string' || !src.startsWith(IMAGE_SOURCE_PREFIX) || src.includes('..')) {
+    const e = new Error('image_source_not_allowed'); e.code = 'image_source_not_allowed'; throw e;
+  }
+  const response = await fetch(src);
+  if (!response.ok) { const e = new Error('image_fetch_failed'); e.code = 'image_fetch_failed'; throw e; }
+  const mime = (response.headers.get('content-type') || '').split(';')[0].trim();
+  const extension = IMAGE_TYPES[mime];
+  const buffer = Buffer.from(await response.arrayBuffer());
+  if (!extension || buffer.length === 0 || buffer.length > 8 * 1024 * 1024) {
+    const e = new Error('image_not_usable'); e.code = 'image_not_usable'; throw e;
+  }
+  const pathname = `studio-v2/images/${Date.now().toString(36)}-${randomUUID()}.${extension}`;
+  await put(pathname, buffer, { access: 'private', token, contentType: mime, addRandomSuffix: false });
+  const useHost = host === 'revelere-studio.vercel.app' ? 'revelere-studio.vercel.app' : host;
+  return `https://${useHost}/api/studio-file?path=${encodeURIComponent(pathname)}`;
+}

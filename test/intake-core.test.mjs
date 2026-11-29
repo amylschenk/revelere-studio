@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { addIntakeItem, mergeIntakeOnPush } from '../api/_lib/intake-core.js';
+import { addIntakeItem, mergeIntakeOnPush, setItemImage } from '../api/_lib/intake-core.js';
 
 const clone = x => JSON.parse(JSON.stringify(x));
 
@@ -107,4 +107,23 @@ test('add: an empty duplicate property with the same name does not block the add
   const m = cloud(); m.properties.push({ _propId: 'prop_big_bear_dup', _savedAt: 1, propName: 'Big Bear — 405 Sheridan Dr', rooms: [], sourcing: {} });
   const r = addIntakeItem(m, { entries: [] }, { property: 'Big Bear', room: 'General Items', name: 'Fire Blanket' }, 5000);
   assert.equal(r.ok, true); assert.equal(r.propId, 'prop_big_bear_1');
+});
+
+test('photo attached from chat survives a Sync from a device whose copy has no photo', () => {
+  const stored = cloud(); const led = { entries: [] };
+  const add = addIntakeItem(stored, led, { property: 'Big Bear', room: 'Kitchen'.length ? 'Master Suite' : '', name: 'Cookware Set' }, 5000);
+  const dev = clone(stored); dev._seenIntakeIds = [add.item.id];              // device already has the item, without a photo
+  const r = setItemImage(stored, led, add.item.id, 'https://x.test/photo.jpg', 5500);
+  assert.equal(r.ok, true); assert.equal(r.room, 'Master Suite');
+  dev._syncedAt = 6000;
+  const merged = mergeIntakeOnPush(dev, stored, led, 6000);
+  assert.equal(allItems(dev).find(i => i.id === add.item.id).image, 'https://x.test/photo.jpg');
+  assert.equal(merged.length, 1); assert.ok(dev.properties[0]._savedAt > 6000);
+});
+
+test('photo can be attached to an item entered by hand, and unknown items are reported', () => {
+  const m = cloud(); const led = { entries: [] };
+  assert.equal(setItemImage(m, led, 'item_a', 'https://x.test/a.jpg', 5000).ok, true);
+  assert.equal(m.properties[0].sourcing['12.5'][0].image, 'https://x.test/a.jpg'); assert.equal(led.entries.length, 1);
+  assert.equal(setItemImage(m, led, 'nope', 'https://x.test/a.jpg', 5000).code, 'item_not_found');
 });
