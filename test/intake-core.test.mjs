@@ -102,3 +102,9 @@ test('normal Sync from an up-to-date device changes nothing', () => {
   assert.equal(mergeIntakeOnPush(dev, stored, led, 6000).length, 0);
   assert.equal(JSON.stringify(dev.properties), before); assert.equal(led.entries[0].seenByPush, true);
 });
+
+test('add: an empty duplicate property with the same name does not block the add', () => {
+  const m = cloud(); m.properties.push({ _propId: 'prop_big_bear_dup', _savedAt: 1, propName: 'Big Bear — 405 Sheridan Dr', rooms: [], sourcing: {} });
+  const r = addIntakeItem(m, { entries: [] }, { property: 'Big Bear', room: 'General Items', name: 'Fire Blanket' }, 5000);
+  assert.equal(r.ok, true); assert.equal(r.propId, 'prop_big_bear_1');
+});

@@ -14,14 +14,14 @@ export function resolveByName(list, query, getId, getName) {
   const nq = norm(q);
   const exact = list.filter(x => norm(getName(x)) === nq);
   if (exact.length === 1) return { match: exact[0] };
-  if (exact.length > 1) return { candidates: exact.map(getName) };
+  if (exact.length > 1) return { candidates: exact.map(getName), matches: exact };
   const tokens = nq.split(' ').filter(Boolean);
   const partial = list.filter(x => {
     const n = norm(getName(x));
     return tokens.every(t => n.includes(t));
   });
   if (partial.length === 1) return { match: partial[0] };
-  return { candidates: (partial.length ? partial : list).map(getName) };
+  return { candidates: (partial.length ? partial : list).map(getName), matches: partial };
 }
 
 export function makeItemId(now) {
@@ -51,8 +51,14 @@ function touch(manifest, prop, stamp) {
 export function addIntakeItem(manifest, ledger, input, now) {
   const props = (manifest.properties || []).filter(p => p && p._propId);
   const pr = resolveByName(props, input.property, p => p._propId, p => p.propName || '');
-  if (!pr.match) return { ok: false, code: 'property_unclear', candidates: pr.candidates };
-  const prop = pr.match;
+  let prop = pr.match;
+  if (!prop && pr.matches && pr.matches.length > 1) {
+    // Several properties share the name (for example an empty duplicate): use the
+    // one that actually has the named room, if that settles it.
+    const withRoom = pr.matches.filter(p => resolveByName(p.rooms || [], input.room, r => r.id, r => r.name || '').match);
+    if (withRoom.length === 1) prop = withRoom[0];
+  }
+  if (!prop) return { ok: false, code: 'property_unclear', candidates: pr.candidates };
   const rr = resolveByName(prop.rooms || [], input.room, r => r.id, r => r.name || '');
   if (!rr.match) return { ok: false, code: 'room_unclear', property: prop.propName, candidates: rr.candidates };
   const room = rr.match;
