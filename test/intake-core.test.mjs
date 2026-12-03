@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { addIntakeItem, mergeIntakeOnPush } from '../api/_lib/intake-core.js';
+import { addIntakeItem, mergeIntakeOnPush, setItemImage } from '../api/_lib/intake-core.js';
 
 const clone = x => JSON.parse(JSON.stringify(x));
 
@@ -107,4 +107,31 @@ test('add: an empty duplicate property with the same name does not block the add
   const m = cloud(); m.properties.push({ _propId: 'prop_big_bear_dup', _savedAt: 1, propName: 'Big Bear — 405 Sheridan Dr', rooms: [], sourcing: {} });
   const r = addIntakeItem(m, { entries: [] }, { property: 'Big Bear', room: 'General Items', name: 'Fire Blanket' }, 5000);
   assert.equal(r.ok, true); assert.equal(r.propId, 'prop_big_bear_1');
+});
+
+test('set_image: attaches a picture to an existing item and bumps the property so devices pull it', () => {
+  const m = cloud(); const led = { entries: [] };
+  const a = addIntakeItem(m, led, { property: 'big bear', room: 'master suite', name: 'Kit' }, 5000);
+  const before = m.properties[0]._savedAt;
+  const r = setItemImage(m, led, { item: a.item.id, image: 'https://x.test/kit.jpg' }, 6000);
+  assert.equal(r.ok, true); assert.equal(r.room, 'Master Suite');
+  assert.equal(allItems(m).find(i => i.id === a.item.id).image, 'https://x.test/kit.jpg');
+  assert.ok(m.properties[0]._savedAt > before);
+  assert.equal(led.entries[0].item.image, 'https://x.test/kit.jpg');
+  assert.equal(setItemImage(m, led, { item: 'nope', image: 'https://x.test/a.jpg' }, 7000).code, 'item_not_found');
+  assert.equal(setItemImage(m, led, { item: a.item.id, image: 'javascript:1' }, 7000).code, 'image_required');
+});
+
+test('set_image: a device that still has the item without its picture cannot wipe the picture on Sync', () => {
+  const m = cloud(); const led = { entries: [] };
+  const a = addIntakeItem(m, led, { property: 'big bear', room: 'master suite', name: 'Kit' }, 5000);
+  const device = clone(m);                                   // device pulled the item, no picture yet
+  setItemImage(m, led, { item: a.item.id, image: 'https://x.test/kit.jpg' }, 6000);
+  device._seenIntakeIds = [a.item.id];
+  mergeIntakeOnPush(device, m, led, 7000);
+  assert.equal(allItems(device).find(i => i.id === a.item.id).image, 'https://x.test/kit.jpg');
+  // ...but a picture Amy chose herself on a device is kept
+  const device2 = clone(m); allItems(device2).find(i => i.id === a.item.id).image = 'https://x.test/her-own.jpg';
+  mergeIntakeOnPush(device2, m, led, 8000);
+  assert.equal(allItems(device2).find(i => i.id === a.item.id).image, 'https://x.test/her-own.jpg');
 });

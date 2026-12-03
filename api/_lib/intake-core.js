@@ -106,6 +106,31 @@ export function addIntakeItem(manifest, ledger, input, now) {
   return { ok: true, item, property: prop.propName, propId: prop._propId, room: room.name, roomId: key, savedAt: stamp };
 }
 
+// Attach a picture to an item that is already in Sourcing (for example a product
+// photo cropped from a screenshot when the store page cannot be read). Mutates
+// manifest and ledger. The picture is remembered in the ledger so a Sync from a
+// device that has not received it yet cannot wipe it out.
+export function setItemImage(manifest, ledger, input, now) {
+  const itemId = String(input.item || input.itemId || '').trim();
+  const image = String(input.image || '').trim();
+  if (!itemId) return { ok: false, code: 'item_required' };
+  if (!/^https:\/\//.test(image)) return { ok: false, code: 'image_required' };
+  for (const prop of (manifest.properties || []).filter(p => p && p._propId)) {
+    const hit = findItem(prop, itemId);
+    if (!hit) continue;
+    const prev = String(hit.item.image || '');
+    hit.item.image = image;
+    touch(manifest, prop, Math.max(now, (prop._savedAt || 0) + 1));
+    const entry = (ledger.entries || []).find(e => String(e.itemId) === itemId);
+    if (entry && entry.item) entry.item.image = image;
+    ledger.imagePatches = (ledger.imagePatches || []).filter(x => String(x.itemId) !== itemId);
+    ledger.imagePatches.push({ itemId, propId: prop._propId, image, prev, at: now });
+    const room = (prop.rooms || []).find(r => String(r.id) === String(hit.roomId));
+    return { ok: true, item: hit.item, property: prop.propName, propId: prop._propId, room: room ? room.name : hit.roomId, roomId: hit.roomId };
+  }
+  return { ok: false, code: 'item_not_found' };
+}
+
 // Merge-safe Sync. `incoming` is what a device POSTed (it replaces the cloud copy).
 // `stored` is the cloud copy before this POST. Items added through chat that the
 // pushing device has never received are put back; items a device received and then
@@ -136,6 +161,19 @@ export function mergeIntakeOnPush(incoming, stored, ledger, now) {
     prop.sourcing[e.roomId] = (prop.sourcing[e.roomId] || []).concat([item]);
     touch(incoming, prop, Math.max(baseStamp, (prop._savedAt || 0) + 1));
     merged.push({ itemId: e.itemId, propId: e.propId });
+  }
+  // Pictures attached from chat: a device that still holds the item without the
+  // picture (or with the picture it had before) gets the picture put back. A picture
+  // the device changed to something else is left alone.
+  for (const patch of ((ledger && ledger.imagePatches) || [])) {
+    const prop = (incoming.properties || []).find(p => p && p._propId === patch.propId);
+    const hit = prop ? findItem(prop, patch.itemId) : null;
+    if (!hit) continue;
+    const have = String(hit.item.image || '');
+    if (have === patch.image || (have !== '' && have !== patch.prev)) continue;
+    hit.item.image = patch.image;
+    touch(incoming, prop, Math.max(baseStamp, (prop._savedAt || 0) + 1));
+    if (!merged.some(m => m.itemId === patch.itemId)) merged.push({ itemId: patch.itemId, propId: patch.propId });
   }
   delete incoming._seenIntakeIds;                 // device bookkeeping, not stored
   return merged;

@@ -39,7 +39,7 @@ export default async function handler(req, res) {
         try {
           const [stored, led] = await Promise.all([loadManifest(token), loadLedger(token)]);
           ledger = led; etag = stored.etag;
-          if (ledger.entries && ledger.entries.length) merged = mergeIntakeOnPush(work, stored.data, ledger, Date.now());
+          if ((ledger.entries && ledger.entries.length) || (ledger.imagePatches && ledger.imagePatches.length)) merged = mergeIntakeOnPush(work, stored.data, ledger, Date.now());
         } catch (mergeError) {
           console.error('Studio intake merge skipped:', mergeError);
           ledger = null; etag = null; merged = [];
