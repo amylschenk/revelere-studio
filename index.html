@@ -14,7 +14,7 @@
    ═══════════════════════════════════════════════════════════════════════════ */
 const V2 = {
   BUILD: 'Studio 2.0 — Private Cloud',
-  VERSION: '2.3.0-intake',
+  VERSION: '2.3.1-intake',
   LS_PREFIX: 'rev_studio_v2_',
   DB_NAME: 'revelere_studio_v2_test',
 
@@ -1659,6 +1659,7 @@ function v2NoteIntakeSeen(propData) {
   try {
     const ids = new Set(v2IntakeSeenIds());
     Object.values((propData && propData.sourcing) || {}).forEach(items => (items || []).forEach(i => { if (i && i.v2Intake) ids.add(String(i.id)); }));
+    ((propData && propData.rooms) || []).forEach(r => { if (r && r.v2Intake) ids.add('room:' + r.id); });   // rooms created from chat
     localStorage.setItem(V2.LS_PREFIX + 'seen_intake_ids', JSON.stringify([...ids].slice(-2000)));
   } catch(e) {}
 }
@@ -1901,7 +1902,11 @@ async function syncToCloud(options = {}) {
         if (_sr && Array.isArray(_sr.intakeMergedProps) && _sr.intakeMergedProps.length) {
           await syncFromManifest({ forceProps: _sr.intakeMergedProps });
           const _n = (_sr.intakeMerged || []).length;
-          showToast(`☁ ${_n} item${_n !== 1 ? 's' : ''} added from chat pulled into Sourcing`);
+          const _nr = (_sr.intakeMergedRooms || []).length;
+          const _parts = [];
+          if (_nr) _parts.push(`${_nr} room${_nr !== 1 ? 's' : ''}`);
+          if (_n || !_nr) _parts.push(`${_n} item${_n !== 1 ? 's' : ''}`);
+          showToast(`☁ ${_parts.join(' and ')} added from chat pulled into Studio`);
         }
       } catch(e) { console.warn('Intake pull after sync skipped:', e); }
       if (!silent) {

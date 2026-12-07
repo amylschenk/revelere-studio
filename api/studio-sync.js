@@ -39,7 +39,7 @@ export default async function handler(req, res) {
         try {
           const [stored, led] = await Promise.all([loadManifest(token), loadLedger(token)]);
           ledger = led; etag = stored.etag;
-          if ((ledger.entries && ledger.entries.length) || (ledger.imagePatches && ledger.imagePatches.length)) merged = mergeIntakeOnPush(work, stored.data, ledger, Date.now());
+          if ((ledger.entries && ledger.entries.length) || (ledger.imagePatches && ledger.imagePatches.length) || (ledger.rooms && ledger.rooms.length)) merged = mergeIntakeOnPush(work, stored.data, ledger, Date.now());
         } catch (mergeError) {
           console.error('Studio intake merge skipped:', mergeError);
           ledger = null; etag = null; merged = [];
@@ -53,13 +53,14 @@ export default async function handler(req, res) {
           if (isWriteConflict(writeError) && attempt < 2) continue;
           throw writeError;
         }
-        if (ledger && ledger.entries && ledger.entries.length) {
+        if (ledger && ((ledger.entries && ledger.entries.length) || (ledger.rooms && ledger.rooms.length))) {
           try { await saveLedger(ledger, token); } catch (e) { console.error('Studio intake ledger save failed:', e); }
         }
       }
       return res.status(200).json({
         ok: true, updatedAt: Date.now(),
-        intakeMerged: merged.map(m => m.itemId),
+        intakeMerged: merged.filter(m => m.itemId).map(m => m.itemId),
+        intakeMergedRooms: merged.filter(m => m.roomId).map(m => m.roomId),
         intakeMergedProps: [...new Set(merged.map(m => m.propId))],
       });
     } catch (error) {

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { addIntakeItem, mergeIntakeOnPush, setItemImage } from '../api/_lib/intake-core.js';
+import { addIntakeItem, mergeIntakeOnPush, setItemImage, addIntakeRoom } from '../api/_lib/intake-core.js';
 
 const clone = x => JSON.parse(JSON.stringify(x));
 
@@ -134,4 +134,82 @@ test('set_image: a device that still has the item without its picture cannot wip
   const device2 = clone(m); allItems(device2).find(i => i.id === a.item.id).image = 'https://x.test/her-own.jpg';
   mergeIntakeOnPush(device2, m, led, 8000);
   assert.equal(allItems(device2).find(i => i.id === a.item.id).image, 'https://x.test/her-own.jpg');
+});
+
+const IMG = 'https://studio.test/api/studio-file?path=studio-v2%2Fimages%2Fplaceholder.jpg';
+
+test('add_room: creates the room with a stand-in photograph, an empty Sourcing list and a ledger entry', () => {
+  const m = cloud(); const led = { entries: [] };
+  m.rooms = m.properties[0].rooms;
+  const r = addIntakeRoom(m, led, { property: 'big bear', room: 'Bathroom', image: IMG }, 5000);
+  assert.equal(r.ok, true); assert.equal(r.property, 'Big Bear — 405 Sheridan Dr');
+  const room = m.properties[0].rooms.at(-1);
+  assert.equal(room.name, 'Bathroom'); assert.equal(room.type, 'Bathroom'); assert.equal(room.src, IMG);
+  assert.equal(room.views[0].src, IMG); assert.equal(room.included, true);
+  assert.deepEqual(m.properties[0].sourcing[r.roomId], []);
+  assert.equal(String(room.id), r.roomId);
+  assert.ok(m.properties[0]._savedAt >= 5000);
+  assert.equal(m.rooms, m.properties[0].rooms);
+  assert.equal(led.rooms.length, 1); assert.equal(led.rooms[0].roomId, r.roomId);
+  // and an item can be added to it straight away
+  const a = addIntakeItem(m, led, { property: 'Big Bear', room: 'Bathroom', name: 'Shower Head' }, 5001);
+  assert.equal(a.ok, true); assert.equal(a.roomId, r.roomId);
+});
+
+test('add_room: a room that already exists is reported, not duplicated', () => {
+  const m = cloud();
+  const r = addIntakeRoom(m, { entries: [] }, { property: 'Big Bear', room: 'master suite', image: IMG }, 5000);
+  assert.equal(r.code, 'room_exists'); assert.equal(r.room, 'Master Suite'); assert.equal(m.properties[0].rooms.length, 4);
+});
+
+test('add_room: needs a photograph, and an empty duplicate property does not block it', () => {
+  const m = cloud();
+  assert.equal(addIntakeRoom(m, { entries: [] }, { property: 'Big Bear', room: 'Bathroom' }, 5000).code, 'image_required');
+  m.properties.push({ _propId: 'prop_big_bear_dup', _savedAt: 900, propName: 'Big Bear — 405 Sheridan Dr', rooms: [], sourcing: {} });
+  const r = addIntakeRoom(m, { entries: [] }, { property: 'Big Bear', room: 'Bathroom', image: IMG }, 5000);
+  assert.equal(r.ok, true); assert.equal(r.propId, 'prop_big_bear_1');
+});
+
+test('ACCEPTANCE (room): stale device Syncs after a room and an item were added from chat — both survive', () => {
+  const stored = cloud(); const led = { entries: [] };
+  const stale = clone(stored);
+  const room = addIntakeRoom(stored, led, { property: 'Big Bear', room: 'Bathroom', image: IMG }, 5000);
+  const item = addIntakeItem(stored, led, { property: 'Big Bear', room: 'Bathroom', name: 'Shower Head', link: 'https://x.test/sh' }, 5001);
+  stale.properties[0].sourcing['14.5'] = [{ id: 'item_dev2', name: 'Door Mat', status: 'pending', sourceType: 'user_added' }];
+  stale.properties[0]._savedAt = 6000; stale._syncedAt = 6000; stale._seenIntakeIds = [];
+  const merged = mergeIntakeOnPush(stale, stored, led, 6000);
+  const p = stale.properties[0];
+  assert.deepEqual(p.rooms.map(r => r.name), ['Living Room SIDE DOOR VIEW', 'Master Suite', 'Living Room FRONT DOOR VIEW', 'General Items', 'Bathroom']);
+  assert.deepEqual(p.sourcing[room.roomId].map(i => i.name), ['Shower Head']);
+  assert.equal(p.sourcing['14.5'][0].name, 'Door Mat');                           // its own edit is kept
+  assert.ok(p._savedAt > 6000);
+  assert.deepEqual(merged, [{ roomId: room.roomId, propId: 'prop_big_bear_1' }, { itemId: item.item.id, propId: 'prop_big_bear_1' }]);
+});
+
+test('room: a device that received the room and then deleted it keeps it deleted', () => {
+  const stored = cloud(); const led = { entries: [] };
+  const room = addIntakeRoom(stored, led, { property: 'Big Bear', room: 'Bathroom', image: IMG }, 5000);
+  const dev = clone(stored);
+  dev.properties[0].rooms = dev.properties[0].rooms.filter(r => String(r.id) !== room.roomId);
+  delete dev.properties[0].sourcing[room.roomId];
+  dev._seenIntakeIds = ['room:' + room.roomId];
+  const merged = mergeIntakeOnPush(dev, stored, led, 7000);
+  assert.equal(dev.properties[0].rooms.length, 4); assert.deepEqual(merged, []);
+  assert.equal(led.rooms[0].state, 'removed');
+});
+
+test('room: a replaced photograph is what gets put back, and an up-to-date device changes nothing', () => {
+  const stored = cloud(); const led = { entries: [] };
+  const stale = clone(stored);
+  const room = addIntakeRoom(stored, led, { property: 'Big Bear', room: 'Bathroom', image: IMG }, 5000);
+  stored.properties[0].rooms.at(-1).src = 'https://studio.test/real-bathroom.jpg';   // swapped on another device
+  stale._seenIntakeIds = [];
+  mergeIntakeOnPush(stale, stored, led, 6000);
+  assert.equal(stale.properties[0].rooms.at(-1).src, 'https://studio.test/real-bathroom.jpg');
+  // up-to-date device: the app strips the tag when it Syncs; the room stays and the tag is restored
+  const fresh = clone(stored); delete fresh.properties[0].rooms.at(-1).v2Intake; fresh._seenIntakeIds = ['room:' + room.roomId];
+  const before = fresh.properties[0].rooms.length;
+  const merged = mergeIntakeOnPush(fresh, stored, led, 8000);
+  assert.deepEqual(merged, []); assert.equal(fresh.properties[0].rooms.length, before);
+  assert.ok(fresh.properties[0].rooms.at(-1).v2Intake);
 });

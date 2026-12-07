@@ -106,6 +106,52 @@ export function addIntakeItem(manifest, ledger, input, now) {
   return { ok: true, item, property: prop.propName, propId: prop._propId, room: room.name, roomId: key, savedAt: stamp };
 }
 
+// Create a room in a property from chat (for example "Bathroom" when the property has
+// none yet). The room gets a stand-in photograph that can be replaced in Studio.
+// Mutates manifest and ledger. The room is remembered in the ledger so a Sync from a
+// device that has not received it yet cannot drop it.
+export function addIntakeRoom(manifest, ledger, input, now) {
+  const props = (manifest.properties || []).filter(p => p && p._propId);
+  const pr = resolveByName(props, input.property, p => p._propId, p => p.propName || '');
+  let prop = pr.match;
+  if (!prop && pr.matches && pr.matches.length > 1) {
+    // Several properties share the name (an empty duplicate): use the one that has rooms.
+    const withRooms = pr.matches.filter(p => (p.rooms || []).length > 0);
+    if (withRooms.length === 1) prop = withRooms[0];
+  }
+  if (!prop) return { ok: false, code: 'property_unclear', candidates: pr.candidates };
+  const name = String(input.room || input.name || '').trim();
+  if (!name) return { ok: false, code: 'room_name_required' };
+  const existing = (prop.rooms || []).find(r => norm(r.name) === norm(name));
+  if (existing) return { ok: false, code: 'room_exists', property: prop.propName, room: existing.name, roomId: String(existing.id) };
+  const image = String(input.image || '').trim();
+  if (!/^https:\/\//.test(image)) return { ok: false, code: 'image_required' };
+
+  const id = now + Math.random();                 // same id style as rooms made in the app
+  const room = {
+    id, name, type: String(input.type || name), aiLabeled: false, included: true,
+    src: image, empty: null, after: null, brief: null, emptyCanvas: null,
+    views: [{ src: image, empty: null, after: null, emptyCanvas: null }],
+    v2Intake: { via: 'chat', at: now },
+  };
+  const key = String(id);
+  prop.rooms = (prop.rooms || []).concat([room]);
+  prop.sourcing = prop.sourcing || {};
+  if (!prop.sourcing[key]) prop.sourcing[key] = [];
+  const stamp = Math.max(now, (prop._savedAt || 0) + 1);
+  touch(manifest, prop, stamp);
+  if (manifest._propId === prop._propId) manifest.rooms = prop.rooms;
+  if (Array.isArray(manifest._propIndex)) {
+    const entry = manifest._propIndex.find(e => e.id === prop._propId);
+    if (entry) entry.roomCount = prop.rooms.length;
+  }
+
+  ledger.rooms = ledger.rooms || [];
+  ledger.rooms.push({ roomId: key, propId: prop._propId, addedAt: now, room, state: 'active', seenByPush: false });
+
+  return { ok: true, room, property: prop.propName, propId: prop._propId, roomId: key, savedAt: stamp };
+}
+
 // Attach a picture to an item that is already in Sourcing (for example a product
 // photo cropped from a screenshot when the store page cannot be read). Mutates
 // manifest and ledger. The picture is remembered in the ledger so a Sync from a
@@ -142,6 +188,36 @@ export function mergeIntakeOnPush(incoming, stored, ledger, now) {
   const seen = new Set((incoming._seenIntakeIds || []).map(String));
   const storedProps = (stored && stored.properties) || [];
   const baseStamp = Math.max(now, incoming._syncedAt || 0) + 1;
+
+  // Rooms created from chat: a device that has never received the room gets it put
+  // back; a device that received it and then deleted it keeps it deleted. Done before
+  // the items so items added to such a room are put back with it.
+  const ledgerItemIds = new Set(entries.map(e => String(e.itemId)));
+  for (const e of ((ledger && ledger.rooms) || [])) {
+    if (e.state !== 'active') continue;
+    const prop = (incoming.properties || []).find(p => p && p._propId === e.propId);
+    if (!prop) continue;
+    const have = (prop.rooms || []).find(r => String(r.id) === String(e.roomId));
+    if (have) {
+      e.seenByPush = true;
+      if (!have.v2Intake && e.room && e.room.v2Intake) have.v2Intake = e.room.v2Intake;   // the app drops this tag when it Syncs
+      continue;
+    }
+    const deviceHadIt = hasSeenList ? seen.has('room:' + e.roomId) : e.seenByPush === true;
+    if (deviceHadIt) { e.state = 'removed'; e.removedAt = now; continue; }
+    const sp = storedProps.find(p => p && p._propId === e.propId);
+    const current = sp ? (sp.rooms || []).find(r => String(r.id) === String(e.roomId)) : null;   // keeps a replaced photograph or rename
+    prop.rooms = (prop.rooms || []).concat([current || e.room]);
+    prop.sourcing = prop.sourcing || {};
+    if (!prop.sourcing[e.roomId]) {
+      // Hand-entered items already in the room; chat-added ones are handled below.
+      const storedItems = (sp && sp.sourcing && sp.sourcing[e.roomId]) || [];
+      prop.sourcing[e.roomId] = storedItems.filter(i => i && !ledgerItemIds.has(String(i.id)));
+    }
+    touch(incoming, prop, Math.max(baseStamp, (prop._savedAt || 0) + 1));
+    if (incoming._propId === prop._propId) incoming.rooms = prop.rooms;
+    merged.push({ roomId: e.roomId, propId: e.propId });
+  }
 
   for (const e of entries) {
     if (e.state !== 'active') continue;

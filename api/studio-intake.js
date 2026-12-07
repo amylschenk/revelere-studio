@@ -1,7 +1,7 @@
 import { allowedHost, blobToken, loadManifest, saveManifest, loadLedger, saveLedger, isWriteConflict, ENV_LABEL } from './_lib/studio-store.js';
 import { put } from '@vercel/blob';
 import { randomUUID } from 'node:crypto';
-import { addIntakeItem, setItemImage } from './_lib/intake-core.js';
+import { addIntakeItem, setItemImage, addIntakeRoom } from './_lib/intake-core.js';
 
 // Chat intake for Sourcing (M4). Reachable only on the Studio's own vercel.app
 // hosts, which sit behind Vercel sign-in. GET with query parameters or POST with JSON.
@@ -12,6 +12,9 @@ import { addIntakeItem, setItemImage } from './_lib/intake-core.js';
 //                                      attach a picture to an item already in Sourcing.
 //                                      A picture staged in this repo's intake-images
 //                                      branch is copied into private Studio storage.
+//   ?action=add_room&property=&room=&image=<https url>[&type=]
+//                                      create a room (with a stand-in photograph that can be
+//                                      replaced in Studio) when the property does not have it yet
 //   ?action=ledger                     items added through chat and their state
 
 // Pictures staged for intake live at this address. They are copied into private
@@ -63,7 +66,7 @@ export default async function handler(req, res) {
       const ledger = await loadLedger(token);
       return res.status(200).json({ ok: true, env: ENV_LABEL, entries: (ledger.entries || []).map(e => ({
         itemId: e.itemId, propId: e.propId, roomId: e.roomId, addedAt: e.addedAt, state: e.state, seenByPush: e.seenByPush, name: e.item && e.item.name,
-      })) });
+      })), rooms: (ledger.rooms || []).map(e => ({ roomId: e.roomId, propId: e.propId, addedAt: e.addedAt, state: e.state, seenByPush: e.seenByPush, name: e.room && e.room.name })) });
     }
 
     if (action === 'add') {
@@ -111,6 +114,31 @@ export default async function handler(req, res) {
       return res.status(present ? 200 : 500).json({
         ok: present, verified: present, env: ENV_LABEL,
         property: result.property, room: result.room, itemId: result.item.id, name: result.item.name, image,
+      });
+    }
+
+    if (action === 'add_room') {
+      let image = String(input.image || '').trim();
+      if (STAGED.test(image)) {
+        try { image = await storeStagedImage(image, req, token); }
+        catch (e) { console.error('Studio intake image copy failed:', e); return res.status(502).json({ ok: false, code: 'image_copy_failed', env: ENV_LABEL }); }
+      }
+      let result = null; let ledger = null;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        if (attempt > 0) ({ data: manifest, etag } = await loadManifest(token));
+        ledger = await loadLedger(token);
+        result = addIntakeRoom(manifest, ledger, Object.assign({}, input, { image }), Date.now());
+        if (!result.ok) return res.status(result.code === 'room_exists' || result.code === 'property_unclear' ? 409 : 400).json(Object.assign({ env: ENV_LABEL }, result));
+        try { await saveManifest(manifest, token, etag); break; }
+        catch (writeError) { if (isWriteConflict(writeError) && attempt < 2) continue; throw writeError; }
+      }
+      await saveLedger(ledger, token);
+      const check = (await loadManifest(token)).data;
+      const prop = ((check && check.properties) || []).find(p => p._propId === result.propId);
+      const present = !!(prop && (prop.rooms || []).some(r => String(r.id) === result.roomId));
+      return res.status(present ? 200 : 500).json({
+        ok: present, verified: present, env: ENV_LABEL,
+        property: result.property, room: result.room.name, roomId: result.roomId, image,
       });
     }
 
